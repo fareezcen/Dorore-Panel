@@ -35,16 +35,18 @@ class MainActivity:Activity() {
     private var animator:ObjectAnimator?=null
     private var status:TextView?=null
     private var pendingSource:Uri?=null
+    private var pendingBackup:String?=null
     private val refresh=Handler(Looper.getMainLooper())
     private val poll=object:Runnable { override fun run() { if(page==0 && !Runtime.installing) render(); refresh.postDelayed(this,12000) } }
     private val prefs get()=getSharedPreferences("dorore",MODE_PRIVATE)
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         page=state?.getInt("page") ?: 0
+        pendingBackup=state?.getString("backup_instance")
         render()
         state?.getString("import_source")?.let { source -> base.post { wizard(Uri.parse(source)) } }
     }
-    override fun onSaveInstanceState(out:Bundle) { out.putInt("page",page); pendingSource?.let { out.putString("import_source",it.toString()) }; super.onSaveInstanceState(out) }
+    override fun onSaveInstanceState(out:Bundle) { out.putInt("page",page); out.putString("backup_instance",pendingBackup); pendingSource?.let { out.putString("import_source",it.toString()) }; super.onSaveInstanceState(out) }
     override fun onStart() {
         super.onStart()
         Runtime.observer={ if(Runtime.installing && status!=null) status?.text=Runtime.progress else if(page!=2) render() }
@@ -141,7 +143,10 @@ class MainActivity:Activity() {
         metric("Battery",if(level>=0 && scale>0)"${level*100/scale}%" else "Unavailable")
         metric("Battery temperature",if(temp>=0)"%.1f °C".format(temp/10.0) else "Unavailable")
         metric("Device uptime","${SystemClock.elapsedRealtime()/3600000}h ${SystemClock.elapsedRealtime()/60000%60}m")
-        metric("Active sessions","${Runtime.allActive()}")
+        metric("Active terminals","${Runtime.allActive()}")
+        metric("Server services","${ServerManager.activeCount()}")
+        if(Build.VERSION.SDK_INT>=29)metric("Thermal status",when(getSystemService(PowerManager::class.java).currentThermalStatus){0->"Normal";1->"Light";2->"Moderate";3->"Severe";4->"Critical";5->"Emergency";6->"Shutdown";else->"Unknown"})
+        if(Runtime.error.isNotEmpty())body.addView(text(Runtime.error,13,Color.parseColor("#E07070")))
         space(body,12)
         if(Runtime.installing) installStatus() else if(list.isEmpty()){
             body.addView(whale(54));body.addView(text("No Linux instances",21,fg,true));body.addView(text("Choose a Linux root filesystem when you are ready. No distribution is bundled.",14,muted));space(body,12)
@@ -159,6 +164,7 @@ class MainActivity:Activity() {
     }
     private fun instancePage(){
         heading("Instances","Manage independent Linux root filesystems.")
+        if(BackupManager.message.isNotBlank()){body.addView(text(BackupManager.message,13,muted));if(BackupManager.busy())addButton(body,"Cancel backup"){BackupManager.cancel.set(true)}}
         if(Runtime.installing) installStatus()
         else {
             if(Runtime.error.isNotEmpty()){body.addView(text(Runtime.error,14,Color.parseColor("#E07070")));space(body,8)}
@@ -171,6 +177,7 @@ class MainActivity:Activity() {
             val c=column().apply{background=shape();setPadding(dp(14),dp(12),dp(14),dp(12))}
             c.addView(text(i.name,20,fg,true));c.addView(text("${i.distro} · ${Instances.abi()} · ${if(Runtime.active(i))"Running" else "Stopped"}",13,muted))
             c.addView(text("RAM target ${i.ram} MB  ·  Install budget ${StorageBudget.label(i.storage)}",12,muted));space(c,8)
+            c.addView(text("${ServerManager.activeFor(i.id)} managed services",12,muted))
             val actions=row();actions.addView(button(if(Runtime.active(i))"Terminal" else "Start",true){open(i)},LinearLayout.LayoutParams(0,-2,1f))
             actions.addView(button("Stop"){Runtime.stop(this,i)},LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)})
             actions.addView(button("More"){manage(i)},LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)})
@@ -211,12 +218,20 @@ class MainActivity:Activity() {
         val selectedFile=uri?.let{sourceInfo(it)}
         val opts=column().apply{setPadding(dp(22),dp(10),dp(22),dp(12))}
         val source=column().apply{background=shape(surface,line,14);setPadding(dp(12),dp(10),dp(12),dp(10))}
-        source.addView(text(if(uri==null)"Alpine Linux 3.22.0" else selectedFile!!.first,16,fg,true))
-        source.addView(text(if(uri==null)"Official rootfs · ${Instances.alpineArch()}" else "Local archive · "+(selectedFile?.second?.let{"%.1f MiB".format(Locale.US,it/1048576.0)}?:"Size unavailable"),12,muted))
+        val images=DistroCatalog.images(Instances.abi())
+        val distro=Spinner(this)
+        if(uri==null){
+            distro.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,images.map{it.name})
+            source.addView(distro)
+            source.addView(text("Checksum-verified catalog · ${Instances.abi()}",12,muted))
+        }else{
+            source.addView(text(selectedFile!!.first,16,fg,true))
+            source.addView(text("Local archive · "+(selectedFile.second?.let{"%.1f MiB".format(Locale.US,it/1048576.0)}?:"Size unavailable"),12,muted))
+        }
         opts.addView(source);space(opts,10)
         opts.addView(text("Instance name",13,fg,true))
         val name=EditText(this).apply{
-            hint="Instance name";setSingleLine();setText(if(uri==null)"alpine-server" else "linux-server")
+            hint="Instance name";setSingleLine();setText("linux-server")
             setTextColor(fg);setHintTextColor(muted);background=shape(surface,line,10);setPadding(dp(12),dp(9),dp(12),dp(9))
         };opts.addView(name)
         val info=ActivityManager.MemoryInfo().also{getSystemService(ActivityManager::class.java).getMemoryInfo(it)}
@@ -241,11 +256,17 @@ class MainActivity:Activity() {
         val presets=row()
         listOf("128 MB","512 MB","1 GB","2 GB").forEach{v->presets.addView(button(v){budget.setText(v);budget.error=null}.apply{textSize=12f;setPadding(dp(3),dp(10),dp(3),dp(10))},LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(4)})}
         opts.addView(presets)
+        if(uri==null)distro.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                val image=images[position];budget.setText("${image.suggestedMiB} MB")
+            }
+        }
         opts.addView(text("Available: ${StorageBudget.label(available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())}. This is an extraction ceiling, not reserved disk space. Actual free space is checked during installation.",12,muted))
         if(uri!=null)opts.addView(text("Trusted matching-architecture rootfs only (tar, tar.gz, tar.xz). PRoot is not an isolation boundary.",12,muted))
         else opts.addView(text("The rootfs downloads only after confirmation.",12,muted))
         val scroll=ScrollView(this).apply{addView(opts);isFillViewport=false}
-        val builder=dialog().setTitle(if(uri==null)"Create instance" else "Import Linux").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton(if(uri==null)"Download Alpine" else "Import",null)
+        val builder=dialog().setTitle(if(uri==null)"Create instance" else "Import Linux").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton(if(uri==null)"Download Linux" else "Import",null)
         if(uri==null)builder.setNeutralButton("Choose file",null)
         val d=builder.create()
         var installing=false
@@ -259,9 +280,10 @@ class MainActivity:Activity() {
                 if(filesDir.usableSpace<32L*1024*1024){budget.error="Free up at least 32 MB of device storage";return@setOnClickListener}
                 if(selectedFile?.second?.let{it>mib.toLong()*1048576}==true){budget.error="Budget is smaller than the selected archive";return@setOnClickListener}
                 val config=Triple(n,ram.progress+128,mib)
-                val message=if(uri==null) Instances.alpineUrl()+"\n\nThe official checksum will be verified." else "Import ${selectedFile!!.first}? Only continue if you trust the rootfs source. Linux processes share the application's access."
+                val image=if(uri==null)images.getOrNull(distro.selectedItemPosition) else null
+                val message=if(uri==null) (image?.url?:"Unavailable")+"\n\nThe pinned or upstream checksum will be verified." else "Import ${selectedFile!!.first}? Only continue if you trust the rootfs source. Linux processes share the application's access."
                 dialog().setTitle(if(uri==null)"Download rootfs?" else "Trust this rootfs?").setMessage(message).setNegativeButton("Cancel",null).setPositiveButton("Install"){_,_->
-                    installing=true;d.dismiss();startInstall(config,if(uri==null)"Alpine 3.22.0" else "Custom rootfs",uri)
+                    installing=true;d.dismiss();startInstall(config,image?.name?:"Custom rootfs",uri)
                 }.show()
             }
             if(uri==null)d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{d.dismiss();pickRootfs()}
@@ -269,6 +291,15 @@ class MainActivity:Activity() {
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){
         super.onActivityResult(request,result,data)
+        if(request==45){
+            val id=pendingBackup;pendingBackup=null
+            if(result==RESULT_OK&&id!=null&&data?.data!=null){
+                val instance=Instances.list(this).firstOrNull{it.id==id}
+                if(instance!=null)runCatching{BackupManager.start(applicationContext,instance,data.data!!)}.onFailure{toast(it.message?:"Backup failed")}
+                page=1;render()
+            }
+            return
+        }
         if(request!=44||result!=RESULT_OK)return
         val uri=data?.data
         if(uri==null){toast("No file selected");return}
@@ -280,12 +311,15 @@ class MainActivity:Activity() {
         Runtime.install(applicationContext,config.first,distro,config.second,config.third,uri);page=1;render()
     }
     private fun manage(i:Instance){
-        AlertDialog.Builder(this).setTitle(i.name).setItems(arrayOf("New terminal session","Rename","Delete")){_,which->
+        AlertDialog.Builder(this).setTitle(i.name).setItems(arrayOf("New terminal session","Add background service","Setup SSH server","Export rootfs backup","Rename","Delete")){_,which->
             when(which){
                 0->open(i,true)
-                1->{val e=EditText(this).apply{setText(i.name)};AlertDialog.Builder(this).setTitle("Rename instance").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->val n=e.text.toString().trim();if(n.isNotEmpty()&&n.length<=60){Instances.save(this,i.copy(name=n));render()}}.show()}
-                2->if(Runtime.active(i)) toast("Stop all sessions first") else AlertDialog.Builder(this).setTitle("Delete ${i.name}?").setMessage("This permanently deletes its Linux files.").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                    Thread{runCatching{Instances.delete(this,i)}.onFailure{runOnUiThread{toast(it.message?:"Delete failed")}};runOnUiThread{Runtime.sessions.remove(i.id);if(selected?.mSessionName==i.name)selected=null;render()}}.start()
+                1->serviceEditor(i)
+                2->sshEditor(i)
+                3->exportBackup(i)
+                4->{val e=EditText(this).apply{setText(i.name)};AlertDialog.Builder(this).setTitle("Rename instance").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->val n=e.text.toString().trim();if(n.isNotEmpty()&&n.length<=60){Instances.save(this,i.copy(name=n));render()}}.show()}
+                5->if(Runtime.active(i)||BackupManager.isBusy(i.id)) toast("Stop all sessions, services and backups first") else AlertDialog.Builder(this).setTitle("Delete ${i.name}?").setMessage("This permanently deletes its Linux files.").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                    Thread{runCatching{Instances.delete(this,i);ServerManager.deleteFor(this,i.id)}.onFailure{runOnUiThread{toast(it.message?:"Delete failed")}};runOnUiThread{Runtime.sessions.remove(i.id);if(selected?.mSessionName==i.name)selected=null;render()}}.start()
                 }.show()
             }
         }.show()
@@ -346,21 +380,138 @@ class MainActivity:Activity() {
         strip.addView(keys);body.addView(strip)
     }
     private fun keyboard(tv:View){(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(tv,InputMethodManager.SHOW_IMPLICIT)}
+    private fun addresses():List<String> = runCatching{NetworkInterface.getNetworkInterfaces().toList().flatMap{it.inetAddresses.toList()}.filter{!it.isLoopbackAddress&&it is java.net.Inet4Address}.mapNotNull{it.hostAddress}}.getOrDefault(emptyList())
+    private fun chooseInstance(action:(Instance)->Unit){
+        val items=Instances.list(this)
+        if(items.isEmpty()){toast("Create a Linux instance first");return}
+        dialog().setTitle("Select Linux instance").setItems(items.map{it.name}.toTypedArray()){_,n->action(items[n])}.show()
+    }
+    private fun editField(parent:LinearLayout,label:String,value:String="",hint:String="",lines:Int=1):EditText{
+        parent.addView(text(label,13,fg,true))
+        return EditText(this).apply{
+            setText(value);this.hint=hint;setTextColor(fg);setHintTextColor(muted)
+            if(lines==1)setSingleLine(true) else {minLines=lines;gravity=Gravity.TOP;inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE}
+            background=shape(surface,line,10);setPadding(dp(10),dp(8),dp(10),dp(8))
+            parent.addView(this);space(parent,9)
+        }
+    }
+    private fun check(parent:LinearLayout,label:String,checked:Boolean=false)=CheckBox(this).apply{
+        text=label;setTextColor(fg);isChecked=checked;buttonTintList=android.content.res.ColorStateList.valueOf(fg);parent.addView(this)
+    }
+    private fun serviceEditor(i:Instance,previous:ServiceConfig?=null){
+        val content=column().apply{setPadding(dp(20),dp(8),dp(20),dp(10))}
+        val title=editField(content,"Service name",previous?.name?:"Web server")
+        val cmd=editField(content,"Linux command",previous?.command?:"python3 -m http.server 8080 --bind 127.0.0.1","e.g. python3 app.py",3)
+        val dir=editField(content,"Guest working directory",previous?.directory?:"/root","/root")
+        val port=editField(content,"Expected TCP port (optional)",previous?.port?.takeIf{it>0}?.toString()?:"8080","1024–65535 or blank")
+        port.inputType=android.text.InputType.TYPE_CLASS_NUMBER
+        val restart=check(content,"Restart after exit (max 3 retries)",previous?.restart?:false)
+        val boot=check(content,"Start on reboot if enabled in Settings",previous?.boot?:false)
+        val lan=check(content,"Expected LAN binding (command controls exposure)",previous?.lan?:false)
+        content.addView(text("Use foreground commands. Install required packages in Terminal first. Only run trusted commands; PRoot shares app privileges.",12,muted))
+        val scroll=ScrollView(this).apply{addView(content)}
+        val d=dialog().setTitle(if(previous==null)"New background service" else "Edit service").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create()
+        d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val n=title.text.toString().trim();val c=cmd.text.toString().trim();val w=dir.text.toString().trim()
+            val p=if(port.text.toString().isBlank())0 else port.text.toString().toIntOrNull()?:-1
+            if(n.isEmpty()||n.length>60){title.error="Enter a valid name";return@setOnClickListener}
+            if(c.isEmpty()||c.length>16000){cmd.error="Enter a valid Linux command";return@setOnClickListener}
+            if(!w.startsWith("/")){dir.error="Use an absolute guest path";return@setOnClickListener}
+            if(p!=0&&!ServerManager.validPort(p)){port.error="Use port 1024–65535";return@setOnClickListener}
+            val config=ServiceConfig(previous?.id?:java.util.UUID.randomUUID().toString(),i.id,n,c,w,restart.isChecked,boot.isChecked,p,lan.isChecked)
+            runCatching{ServerManager.save(this,config)}.onSuccess{d.dismiss();page=3;render()}.onFailure{toast(it.message?:"Cannot save")}
+        }};d.show()
+    }
+    private fun sshEditor(i:Instance){
+        val content=column().apply{setPadding(dp(20),dp(8),dp(20),dp(10))}
+        content.addView(text("SSH access",20,fg,true))
+        content.addView(text("Generate a key on your client with ssh-keygen -t ed25519. Paste the public .pub key only. The guest installs Dropbear if missing and uses key-only authentication.",13,muted));space(content,8)
+        val key=editField(content,"OpenSSH public key","","ssh-ed25519 AAAA…",3)
+        val port=editField(content,"SSH port","2222");port.inputType=android.text.InputType.TYPE_CLASS_NUMBER
+        val lan=check(content,"Allow access from the local network",false)
+        val restart=check(content,"Restart after exit (up to 3 retries)",true)
+        val boot=check(content,"Start after reboot",false)
+        content.addView(text("Loopback only by default. LAN binding allows connections from reachable networks; existing guest root authorized keys remain valid. No password login, automatic tunnel or automatic Internet exposure.",12,muted))
+        val d=dialog().setTitle(i.name).setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Cancel",null).setPositiveButton("Save and start",null).create()
+        d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val publicKey=ServerManager.publicKey(key.text.toString())
+            val p=port.text.toString().toIntOrNull()
+            if(publicKey==null){key.error="Paste one valid OpenSSH public key, not a private key";return@setOnClickListener}
+            if(p==null||!ServerManager.validPort(p)){port.error="Use port 1024–65535";return@setOnClickListener}
+            if(ServerManager.list(this).any{it.instance==i.id&&it.kind=="ssh"}){toast("Remove the existing SSH configuration first");return@setOnClickListener}
+            val config=ServiceConfig(java.util.UUID.randomUUID().toString(),i.id,"SSH server",ServerManager.sshCommand(publicKey,p,lan.isChecked),"/root",restart.isChecked,boot.isChecked,p,lan.isChecked,"ssh")
+            runCatching{ServerManager.save(this,config);ServerManager.start(applicationContext,config)}.onSuccess{d.dismiss();page=3;render()}.onFailure{toast(it.message?:"Unable to start SSH");d.dismiss();page=3;render()}
+        }};d.show()
+    }
+    private fun copy(value:String){
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Dorore Panel",value));toast("Copied")
+    }
+    private fun showLogs(config:ServiceConfig){
+        val log=ServerManager.job(config.id)?.logs().orEmpty().ifBlank{"No process output yet."}
+        val view=text(log,12,fg).apply{typeface=Typeface.MONOSPACE;setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+        dialog().setTitle("${config.name} logs").setView(ScrollView(this).apply{addView(view)}).setNeutralButton("Copy"){_,_->copy(log)}.setPositiveButton("Close",null).show()
+    }
+    private fun exportBackup(i:Instance){
+        if(Runtime.active(i)||BackupManager.busy()){toast("Stop the instance and all services before backup");return}
+        val filename=i.name.replace(Regex("[^A-Za-z0-9._-]"),"-")+".tar.gz"
+        pendingBackup=i.id
+        try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/gzip").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,filename).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION),45)}
+        catch(e:Exception){pendingBackup=null;toast("Cannot open backup destination: ${e.message}")}
+    }
     private fun network(){
-        heading("Network","Local connectivity")
-        val addresses=runCatching{NetworkInterface.getNetworkInterfaces().toList().flatMap{it.inetAddresses.toList()}.filter{!it.isLoopbackAddress&&it is java.net.Inet4Address}.mapNotNull{it.hostAddress}}.getOrDefault(emptyList())
-        metric("Local IPv4",addresses.joinToString().ifEmpty{"Unavailable"})
-        body.addView(text("Networking uses Android's existing connection. Start services from the Linux terminal; use unprivileged ports (1024+). SSH and tunnels are not automatically configured in this alpha.",14,muted))
-        space(body,14);addButton(body,"Open terminal",true){page=2;render()}
+        heading("Network & services","Manage independent background Linux processes.")
+        val ips=addresses()
+        metric("Local IPv4",ips.joinToString().ifEmpty{"Unavailable"})
+        metric("Managed services","${ServerManager.activeCount()} running / starting")
+        addButton(body,"+ Background service",true){chooseInstance{serviceEditor(it)}}
+        addButton(body,"+ SSH server"){chooseInstance{sshEditor(it)}}
+        val instances=Instances.list(this).associateBy{it.id}
+        val configs=ServerManager.list(this).filter{instances.containsKey(it.instance)}
+        if(configs.isEmpty())body.addView(text("No services configured.",15,muted))
+        configs.forEach{config->
+            val job=ServerManager.job(config.id)
+            val c=column().apply{background=shape();setPadding(dp(14),dp(12),dp(14),dp(12))}
+            c.addView(text(config.name,18,fg,true));c.addView(text("${instances[config.instance]?.name} · ${job?.state?:"Stopped"}",13,muted))
+            if(job?.active==true)c.addView(text("Uptime: ${job.uptime()}",12,muted))
+            if(config.port>0)c.addView(text("TCP ${config.port} · ${if(config.lan)"LAN" else "Local"} · configured",12,muted))
+            c.addView(text("Restart: ${if(config.restart)"On" else "Off"} · Boot: ${if(config.boot)"On" else "Off"}",12,muted))
+            val actions=row()
+            actions.addView(button(if(job?.active==true)"Stop" else "Start",true){
+                runCatching{if(job?.active==true)ServerManager.stop(applicationContext,config.id) else ServerManager.start(applicationContext,config)}.onFailure{toast(it.message?:"Service failed")};render()
+            },LinearLayout.LayoutParams(0,-2,1f))
+            actions.addView(button("Logs"){showLogs(config)},LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(5)})
+            actions.addView(button("More"){
+                val options=mutableListOf("Edit service","Delete service")
+                if(config.port>0)options.add("Check TCP port")
+                if(config.kind=="ssh")options.add("Copy SSH command")
+                dialog().setTitle(config.name).setItems(options.toTypedArray()){_,n->
+                    when(options[n]){
+                        "Edit service"->if(job?.active==true)toast("Stop the service first") else if(config.kind=="ssh")toast("For SSH changes, delete the service and configure SSH again") else instances[config.instance]?.let{serviceEditor(it,config)}
+                        "Delete service"->if(job?.active==true)toast("Stop the service first") else dialog().setTitle("Delete service configuration?").setMessage("Guest files will remain. Existing SSH public keys in the guest are not removed.").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->runCatching{ServerManager.remove(this,config.id)}.onFailure{toast(it.message?:"Cannot delete")};render()}.show()
+                        "Check TCP port"->Thread{val reachable=ServerManager.portReachable(config.port);runOnUiThread{toast(if(reachable)"TCP ${config.port} responds locally (ownership not verified)" else "TCP ${config.port} is not reachable locally")}}.start()
+                        "Copy SSH command"->copy("ssh -p ${config.port} root@${if(config.lan)ips.firstOrNull()?:"127.0.0.1" else "127.0.0.1"}")
+                    }
+                }.show()
+            },LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(5)})
+            c.addView(actions);body.addView(c);space(body,10)
+        }
+        body.addView(text("A running process is not proof of an open port. Use Check TCP port or the service logs. Android shares the device network; public IP, router forwarding and CGNAT are outside Dorore's control.",13,muted))
     }
     private fun settings(){
         heading("Settings","Local preferences")
         metric("Theme",prefs.getString("theme","System")?:"System")
         addButton(body,"Change theme"){AlertDialog.Builder(this).setTitle("Appearance").setItems(arrayOf("System","Dark","Light")){_,n->prefs.edit().putString("theme",arrayOf("System","Dark","Light")[n]).apply();render()}.show()}
         addButton(body,"Terminal font size"){val sizes=arrayOf("12","14","16","18","20");AlertDialog.Builder(this).setTitle("Font size").setItems(sizes){_,n->prefs.edit().putInt("font_size",sizes[n].toInt()).apply();render()}.show()}
+        val wake=check(body,"Keep CPU awake while server runs",prefs.getBoolean("keep_awake",false))
+        wake.setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("keep_awake",v).apply()}
+        val guard=check(body,"Battery guard: stop on ≥45 °C or ≤5% unplugged",prefs.getBoolean("battery_guard",true))
+        guard.setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("battery_guard",v).apply()}
+        val boot=check(body,"Allow marked services to start after reboot",prefs.getBoolean("boot_enabled",false))
+        boot.setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("boot_enabled",v).apply()}
+        body.addView(text("Android or the manufacturer may stop background processes. Wake lock is optional and may increase power use; battery guard is best-effort.",12,muted))
         addButton(body,"Battery settings"){runCatching{startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))}.onFailure{toast("Settings unavailable")}}
         addButton(body,"Stop all sessions"){Runtime.stopAll(this);toast("Stopping Linux processes")}
-        space(body,12);body.addView(text("Dorore Panel 0.1.1-alpha",18,fg,true))
+        space(body,12);body.addView(text("Dorore Panel 0.2.0-alpha",18,fg,true))
         body.addView(text("PRoot does not isolate untrusted workloads. Android may stop background processes. RAM targets do not enforce limits; storage budget applies during installation only. The app uses legacy target SDK for Linux guest executable compatibility.",14,muted))
     }
     private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()

@@ -65,18 +65,18 @@ object Instances {
         val budget=storage.toLong()*1024*1024
         try {
             fun checkCancel(){ if(cancel.get()) throw IOException("Installation cancelled") }
-            var expected:String?=null
-            if(uri==null) {
-                val url=alpineUrl()
-                progress("Checking official Alpine checksum…")
-                expected=connection(url+".sha256").let { conn ->
+            val image=if(uri==null)DistroCatalog.images(abi()).firstOrNull{it.name==distro}?:error("Unsupported distro for this ABI") else null
+            var expected:String?=image?.sha256
+            if(image!=null&&expected==null){
+                progress("Checking upstream checksum…")
+                expected=connection(image.url+".sha256").let { conn ->
                     try { conn.inputStream.bufferedReader().use { it.readLine().substringBefore(" ").trim() } }
                     finally { conn.disconnect() }
                 }
-                require(expected.matches(Regex("[a-fA-F0-9]{64}"))) { "Invalid checksum metadata" }
             }
+            if(image!=null)require(expected?.matches(Regex("[a-fA-F0-9]{64}"))==true) { "Invalid checksum metadata" }
             val digest=MessageDigest.getInstance("SHA-256")
-            val connection=if(uri==null) connection(alpineUrl()) else null
+            val connection=image?.let{connection(it.url)}
             try {
                 val source=connection?.inputStream ?: try { c.contentResolver.openInputStream(uri!!) ?: error("Cannot open selected file") } catch(e:SecurityException){throw IOException("File permission expired. Select the rootfs again.",e)}
                 val total=connection?.contentLengthLong ?: -1L
@@ -118,16 +118,28 @@ object Instances {
             val etc=File(root,"etc").toPath()
             require(Files.isDirectory(etc,LinkOption.NOFOLLOW_LINKS)) { "Missing safe /etc" }
             val dns=etc.resolve("resolv.conf")
-            if(!Files.exists(dns,LinkOption.NOFOLLOW_LINKS)) Files.write(dns,"nameserver 1.1.1.1\nnameserver 9.9.9.9\n".toByteArray(),StandardOpenOption.CREATE_NEW)
+            if(Files.isSymbolicLink(dns))Files.delete(dns)
+            if(!Files.exists(dns,LinkOption.NOFOLLOW_LINKS)||Files.size(dns)==0L) Files.write(dns,"nameserver 1.1.1.1\nnameserver 9.9.9.9\n".toByteArray(),StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING)
             listOf("tmp","root","proc","dev").forEach { val p=root.toPath().resolve(it); if(!Files.exists(p,LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(p) }
             archive.delete()
             checkCancel(); save(c,i); progress("Installation complete")
             return i
         } catch(e:Exception) { runCatching { remove(d) }; throw e }
     }
-    private fun connection(url:String):HttpsURLConnection = (URL(url).openConnection() as HttpsURLConnection).apply {
-        connectTimeout=15000; readTimeout=30000; instanceFollowRedirects=false
-        connect(); if(responseCode!=200) { val code=responseCode; disconnect(); throw IOException("HTTP $code") }
+    private fun connection(url:String):HttpsURLConnection {
+        var current=URL(url)
+        repeat(6){
+            require(current.protocol=="https"){"Only HTTPS rootfs downloads are permitted"}
+            val conn=current.openConnection() as HttpsURLConnection
+            conn.connectTimeout=15000;conn.readTimeout=30000;conn.instanceFollowRedirects=false
+            conn.setRequestProperty("User-Agent","Dorore-Panel/0.2")
+            val code=conn.responseCode
+            if(code==200)return conn
+            val location=conn.getHeaderField("Location");conn.disconnect()
+            if(code !in 300..399||location==null)throw IOException("Rootfs server HTTP $code")
+            current=URL(current,location)
+        }
+        throw IOException("Too many rootfs redirects")
     }
     fun safePath(base:Path,name:String):Path {
         require(!name.startsWith("/") && !name.contains('\u0000') && !name.split('/').contains("..")) { "Unsafe archive path" }
