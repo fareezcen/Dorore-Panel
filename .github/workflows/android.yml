@@ -17,12 +17,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - uses: android-actions/setup-android@v3
       - name: Install native build tooling
         run: |
           sudo apt-get update
           sudo apt-get install -y patchelf
-          sdkmanager "platforms;android-35" "ndk;27.2.12479018"
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018"
       - name: Prepare terminal and PRoot
         run: bash scripts/bootstrap.sh
       - name: Test and assemble APKs
