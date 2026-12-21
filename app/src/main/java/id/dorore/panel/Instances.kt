@@ -19,7 +19,7 @@ import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 
 data class Instance(val id:String, val name:String, val distro:String, val ram:Int, val storage:Int) {
-    fun json() = JSONObject().put("id",id).put("name",name).put("distro",distro).put("ram",ram).put("storage",storage)
+    fun json() = JSONObject().put("id",id).put("name",name).put("distro",distro).put("ram",ram).put("storageMiB",storage)
 }
 object Instances {
     fun dir(c:Context) = File(c.filesDir,"instances").apply { mkdirs() }
@@ -28,7 +28,7 @@ object Instances {
         runCatching {
             val j=JSONObject(File(folder,"instance.json").readText())
             require(j.getString("id")==folder.name)
-            Instance(folder.name,j.getString("name"),j.getString("distro"),j.getInt("ram"),j.getInt("storage"))
+            Instance(folder.name,j.getString("name"),j.getString("distro"),j.getInt("ram"),if(j.has("storageMiB"))j.getInt("storageMiB") else j.getInt("storage")*1024)
         }.getOrNull()
     }?.sortedBy { it.name.lowercase() } ?: emptyList()
     fun save(c:Context,i:Instance) {
@@ -62,7 +62,7 @@ object Instances {
         val d=File(dir(c),i.id).apply { mkdirs() }
         val archive=File(d,"download.tar")
         val root=root(c,i).apply { mkdirs() }
-        val budget=storage.toLong()*1024*1024*1024
+        val budget=storage.toLong()*1024*1024
         try {
             fun checkCancel(){ if(cancel.get()) throw IOException("Installation cancelled") }
             var expected:String?=null
@@ -78,15 +78,15 @@ object Instances {
             val digest=MessageDigest.getInstance("SHA-256")
             val connection=if(uri==null) connection(alpineUrl()) else null
             try {
-                val source=connection?.inputStream ?: c.contentResolver.openInputStream(uri!!) ?: error("Cannot read file")
+                val source=connection?.inputStream ?: try { c.contentResolver.openInputStream(uri!!) ?: error("Cannot open selected file") } catch(e:SecurityException){throw IOException("File permission expired. Select the rootfs again.",e)}
                 val total=connection?.contentLengthLong ?: -1L
                 var bytes=0L; var last=0L; val start=System.nanoTime()
                 source.use { input -> archive.outputStream().buffered().use { out ->
                     val buffer=ByteArray(65536)
                     while(true) {
                         checkCancel(); val n=input.read(buffer); if(n<0) break
-                        bytes+=n; require(bytes<=budget) { "Archive exceeds storage budget" }
-                        if(d.usableSpace<16L*1024*1024) throw IOException("Not enough free storage")
+                        bytes+=n; require(bytes<=budget) { "Archive exceeds the ${StorageBudget.label(storage)} budget. Choose a larger budget." }
+                        if(d.usableSpace<16L*1024*1024) throw IOException("Device storage is too low. Free up space and retry.")
                         digest.update(buffer,0,n); out.write(buffer,0,n)
                         if(bytes-last>=262144) {
                             last=bytes
@@ -101,8 +101,20 @@ object Instances {
             if(expected!=null) require(actual.equals(expected,true)) { "SHA-256 mismatch" }
             progress(if(expected!=null) "Checksum verified. Extracting…" else "Imported archive. SHA-256: ${actual.take(12)}… (not independently verified)")
             extract(archive,root,budget,cancel,progress)
-            val shell=File(root,"bin/sh").toPath()
-            require(Files.exists(shell,LinkOption.NOFOLLOW_LINKS)) { "No /bin/sh in rootfs" }
+            // Some exports wrap the whole root filesystem in one real top-level folder.
+            val base=root.toPath().toAbsolutePath()
+            fun hasShell():Boolean=runCatching{Files.isRegularFile(resolveGuest(base,base.resolve("bin/sh")),LinkOption.NOFOLLOW_LINKS)}.getOrDefault(false)
+            if(!hasShell()){
+                val children=root.listFiles().orEmpty()
+                val wrapper=children.singleOrNull()?.toPath()
+                if(wrapper!=null&&Files.isDirectory(wrapper,LinkOption.NOFOLLOW_LINKS)){
+                    Files.newDirectoryStream(wrapper).use{items->for(child in items)Files.move(child,base.resolve(child.fileName))}
+                    Files.delete(wrapper)
+                }
+            }
+            require(hasShell()) { "Selected archive is not a complete Linux rootfs: /bin/sh missing." }
+            val shell=resolveGuest(base,base.resolve("bin/sh"))
+            verifyElfArchitecture(shell)
             val etc=File(root,"etc").toPath()
             require(Files.isDirectory(etc,LinkOption.NOFOLLOW_LINKS)) { "Missing safe /etc" }
             val dns=etc.resolve("resolv.conf")
@@ -123,6 +135,43 @@ object Instances {
         require(p.startsWith(base)) { "Archive path escapes root" }
         return p
     }
+    // Resolve a guest path without ever interpreting absolute symlinks on the Android host.
+    fun resolveGuest(base:Path,path:Path):Path {
+        require(path.startsWith(base))
+        val remaining=java.util.ArrayDeque<String>()
+        base.relativize(path).forEach{remaining.add(it.toString())}
+        var current=base
+        var links=0
+        while(remaining.isNotEmpty()){
+            val component=remaining.removeFirst()
+            when(component){
+                "", "." -> continue
+                ".." -> { require(current!=base){"Guest symlink escapes root"};current=current.parent;continue }
+            }
+            val next=current.resolve(component)
+            if(Files.isSymbolicLink(next)){
+                require(++links<=40){"Too many guest symlinks"}
+                val target=Files.readSymbolicLink(next)
+                if(target.isAbsolute)current=base
+                val parts=target.map{it.toString()}
+                for(p in parts.asReversed())remaining.addFirst(p)
+            }else{
+                current=next
+                if(remaining.isNotEmpty()&&Files.exists(current,LinkOption.NOFOLLOW_LINKS))
+                    require(Files.isDirectory(current,LinkOption.NOFOLLOW_LINKS)){"Guest path is not a directory"}
+            }
+        }
+        return current
+    }
+    private fun verifyElfArchitecture(shell:Path) {
+        val header=ByteArray(20)
+        val count=Files.newInputStream(shell).use{it.read(header)}
+        if(count<20||header[0]!=0x7f.toByte()||header[1]!=0x45.toByte()||header[2]!=0x4c.toByte()||header[3]!=0x46.toByte())return
+        require(header[5]==1.toByte()){"Unsupported guest ELF byte order"}
+        val machine=(header[18].toInt() and 255) or ((header[19].toInt() and 255) shl 8)
+        val expected=when(abi()){"arm64-v8a"->183;"armeabi-v7a"->40;"x86_64"->62;"x86"->3;else->-1}
+        require(machine==expected){"Rootfs architecture does not match ${abi()}. Select the matching rootfs."}
+    }
     private fun safeParents(base:Path,p:Path) {
         var current=base
         for(part in base.relativize(p)) {
@@ -135,6 +184,8 @@ object Instances {
         val base=root.toPath().toAbsolutePath().normalize()
         val raw=archive.inputStream().buffered()
         raw.mark(8); val magic=ByteArray(6); val read=raw.read(magic); raw.reset()
+        if(read>=4 && magic[0]==0x50.toByte() && magic[1]==0x4b.toByte()){raw.close();throw IOException("ZIP is not a supported Linux rootfs. Select tar, tar.gz or tar.xz.")}
+        if(read>=4 && magic[0]==0x28.toByte() && magic[1]==0xb5.toByte()){raw.close();throw IOException("tar.zst is not yet supported. Select tar, tar.gz or tar.xz.")}
         val stream=when {
             read>=2 && (magic[0].toInt() and 255)==31 && (magic[1].toInt() and 255)==139 -> GZIPInputStream(raw)
             read>=6 && magic.contentEquals(byteArrayOf(0xfd.toByte(),0x37,0x7a,0x58,0x5a,0)) -> XZInputStream(raw,64*1024)
@@ -162,9 +213,10 @@ object Instances {
                     }
                     entry.isLink -> links.add(path to entry.linkName)
                     entry.isFile -> {
-                        require(entry.size>=0 && entry.size<=budget-bytes) { "Extraction exceeds storage budget" }
+                        require(!entry.isSparse) { "Sparse tar entries are not supported." }
+                        require(entry.size>=0 && entry.size<=budget-bytes) { "Extraction exceeds storage budget. Increase it and retry." }
                         bytes+=entry.size
-                        require(root.usableSpace>entry.size+16L*1024*1024) { "Not enough free space" }
+                        require(root.usableSpace>entry.size+16L*1024*1024) { "Device storage is full during extraction. Free space and retry." }
                         Files.newOutputStream(path,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE).use { out ->
                             val buffer=ByteArray(65536); var remaining=entry.size
                             while(remaining>0) {

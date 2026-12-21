@@ -34,7 +34,7 @@ class MainActivity:Activity() {
     private var selected:TerminalSession?=null
     private var animator:ObjectAnimator?=null
     private var status:TextView?=null
-    private var pending:Triple<String,Int,Int>?=null
+    private var pendingSource:Uri?=null
     private val refresh=Handler(Looper.getMainLooper())
     private val poll=object:Runnable { override fun run() { if(page==0 && !Runtime.installing) render(); refresh.postDelayed(this,12000) } }
     private val prefs get()=getSharedPreferences("dorore",MODE_PRIVATE)
@@ -42,8 +42,9 @@ class MainActivity:Activity() {
         super.onCreate(state)
         page=state?.getInt("page") ?: 0
         render()
+        state?.getString("import_source")?.let { source -> base.post { wizard(Uri.parse(source)) } }
     }
-    override fun onSaveInstanceState(out:Bundle) { out.putInt("page",page); super.onSaveInstanceState(out) }
+    override fun onSaveInstanceState(out:Bundle) { out.putInt("page",page); pendingSource?.let { out.putString("import_source",it.toString()) }; super.onSaveInstanceState(out) }
     override fun onStart() {
         super.onStart()
         Runtime.observer={ if(Runtime.installing && status!=null) status?.text=Runtime.progress else if(page!=2) render() }
@@ -79,8 +80,7 @@ class MainActivity:Activity() {
     }
     private fun heading(value:String,sub:String){body.addView(text(value,29,fg,true));body.addView(text(sub,14,muted));space(body,16)}
     private fun whale(size:Int=64):ImageView=ImageView(this).apply{
-        setImageResource(R.drawable.whale)
-        if(!dark) setColorFilter(Color.BLACK)
+        setImageResource(R.drawable.brand_tile)
         layoutParams=LinearLayout.LayoutParams(dp(size),dp(size))
         contentDescription="Dorore whale"
     }
@@ -88,8 +88,8 @@ class MainActivity:Activity() {
         animator?.cancel();terminal=null;status=null;colors()
         base=column().apply{setBackgroundColor(bg)}
         val header=row().apply{setPadding(dp(18),dp(12),dp(18),dp(10))}
-        header.addView(whale(42));header.addView(text("  Dorore Panel",19,fg,true),LinearLayout.LayoutParams(0,-2,1f))
-        header.addView(text(Instances.abi(),11,muted))
+        header.addView(whale(44));header.addView(text("Dorore Panel",20,fg,true),LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(10) })
+        header.addView(text(Instances.abi(),11,muted).apply { background=shape(surface,line,20);setPadding(dp(9),dp(5),dp(9),dp(5)) })
         base.addView(header)
         if(page==2){
             body=column().apply{setPadding(dp(12),dp(4),dp(12),dp(4))}
@@ -100,16 +100,27 @@ class MainActivity:Activity() {
             scroll.addView(body);base.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
             when(page){0->overview();1->instancePage();3->network();4->settings()}
         }
-        val nav=row().apply{setPadding(dp(4),dp(7),dp(4),dp(7));background=shape(surface,line,0)}
+        val nav=row().apply{setPadding(dp(6),dp(6),dp(6),dp(8));background=shape(surface,line,22)}
+        val icons=intArrayOf(R.drawable.nav_overview,R.drawable.nav_instances,R.drawable.nav_terminal,R.drawable.nav_network,R.drawable.nav_settings)
         listOf("Overview","Instances","Terminal","Network","Settings").forEachIndexed { index,label ->
-            val tab=TextView(this).apply{
-                text=label;textSize=11f;gravity=Gravity.CENTER;minHeight=dp(48);setTextColor(if(index==page)fg else muted)
-                if(index==page){setTypeface(null,Typeface.BOLD);background=shape(bg,line,8)}
-                setOnClickListener{page=index;render()}
+            val active=index==page
+            val tab=column().apply {
+                gravity=Gravity.CENTER;minimumHeight=dp(62);setPadding(0,dp(5),0,dp(5))
+                contentDescription=label;isSelected=active;isFocusable=true;isClickable=true
+                background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(if(dark)0x33FFFFFF else 0x23000000),null,shape(fg,fg,18))
+                setOnClickListener { if(page!=index){page=index;render()} }
             }
+            val capsule=android.widget.FrameLayout(this).apply {
+                if(active) background=shape(fg,fg,18)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(icons[index]);setColorFilter(if(active)bg else muted);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },android.widget.FrameLayout.LayoutParams(dp(23),dp(23),Gravity.CENTER))
+            }
+            tab.addView(capsule,LinearLayout.LayoutParams(dp(50),dp(32)))
+            tab.addView(text(label,11,if(active)fg else muted,active).apply{gravity=Gravity.CENTER;setPadding(0,dp(3),0,0)})
             nav.addView(tab,LinearLayout.LayoutParams(0,-2,1f))
         }
-        base.addView(nav);setContentView(base)
+        base.addView(nav,LinearLayout.LayoutParams(-1,-2).apply{setMargins(dp(10),0,dp(10),dp(6))});setContentView(base)
     }
     private fun metric(name:String,value:String){
         val r=row().apply{background=shape();setPadding(dp(13),dp(10),dp(13),dp(10))}
@@ -152,60 +163,118 @@ class MainActivity:Activity() {
         else {
             if(Runtime.error.isNotEmpty()){body.addView(text(Runtime.error,14,Color.parseColor("#E07070")));space(body,8)}
             addButton(body,"+ Create instance",true){wizard()}
+            addButton(body,"Import rootfs file"){pickRootfs()}
         }
         val items=Instances.list(this)
         if(items.isEmpty()&&!Runtime.installing){space(body,16);body.addView(text("Nothing installed yet.",15,muted))}
         for(i in items){
             val c=column().apply{background=shape();setPadding(dp(14),dp(12),dp(14),dp(12))}
             c.addView(text(i.name,20,fg,true));c.addView(text("${i.distro} · ${Instances.abi()} · ${if(Runtime.active(i))"Running" else "Stopped"}",13,muted))
-            c.addView(text("RAM target ${i.ram} MB  ·  Install budget ${i.storage} GB",12,muted));space(c,8)
+            c.addView(text("RAM target ${i.ram} MB  ·  Install budget ${StorageBudget.label(i.storage)}",12,muted));space(c,8)
             val actions=row();actions.addView(button(if(Runtime.active(i))"Terminal" else "Start",true){open(i)},LinearLayout.LayoutParams(0,-2,1f))
             actions.addView(button("Stop"){Runtime.stop(this,i)},LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)})
             actions.addView(button("More"){manage(i)},LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)})
             c.addView(actions);body.addView(c);space(body,10)
         }
     }
-    private fun wizard(){
-        val opts=column().apply{setPadding(dp(22),dp(12),dp(22),0)}
-        val name=EditText(this).apply{hint="Instance name";setSingleLine();setText("alpine-server")};opts.addView(name)
+    private fun dialog():AlertDialog.Builder=AlertDialog.Builder(this,if(dark)android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
+    private fun pickRootfs(){
+        if(Runtime.installing){toast("Wait for the current installation");return}
+        val open=Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        try { startActivityForResult(open,44) }
+        catch(e:ActivityNotFoundException){
+            try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),44) }
+            catch(_:ActivityNotFoundException){toast("No file manager found. Install or enable an Android file picker.")}
+        } catch(e:Exception){toast("Cannot open file picker: ${e.message}")}
+    }
+    private fun sourceInfo(uri:Uri):Pair<String,Long?> {
+        var name="Selected rootfs";var size:Long?=null
+        runCatching{
+            contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE),null,null,null)?.use{c->
+                if(c.moveToFirst()){
+                    val n=c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    val z=c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if(n>=0&&!c.isNull(n))name=c.getString(n)
+                    if(z>=0&&!c.isNull(z))size=c.getLong(z).takeIf{it>=0}
+                }
+            }
+        }
+        return name to size
+    }
+    private fun releaseImport(uri:Uri){
+        runCatching{contentResolver.releasePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+    }
+    private fun wizard(uri:Uri?=null){
+        if(Runtime.installing){toast("Wait for the current installation");return}
+        pendingSource=uri
+        val selectedFile=uri?.let{sourceInfo(it)}
+        val opts=column().apply{setPadding(dp(22),dp(10),dp(22),dp(12))}
+        val source=column().apply{background=shape(surface,line,14);setPadding(dp(12),dp(10),dp(12),dp(10))}
+        source.addView(text(if(uri==null)"Alpine Linux 3.22.0" else selectedFile!!.first,16,fg,true))
+        source.addView(text(if(uri==null)"Official rootfs · ${Instances.alpineArch()}" else "Local archive · "+(selectedFile?.second?.let{"%.1f MiB".format(Locale.US,it/1048576.0)}?:"Size unavailable"),12,muted))
+        opts.addView(source);space(opts,10)
+        opts.addView(text("Instance name",13,fg,true))
+        val name=EditText(this).apply{
+            hint="Instance name";setSingleLine();setText(if(uri==null)"alpine-server" else "linux-server")
+            setTextColor(fg);setHintTextColor(muted);background=shape(surface,line,10);setPadding(dp(12),dp(9),dp(12),dp(9))
+        };opts.addView(name)
         val info=ActivityManager.MemoryInfo().also{getSystemService(ActivityManager::class.java).getMemoryInfo(it)}
         val maxRam=(info.totalMem/1048576*3/4).toInt().coerceAtLeast(128)
-        val ramLabel=TextView(this);opts.addView(ramLabel)
-        val ram=SeekBar(this).apply{max=(maxRam-128).coerceAtLeast(0);progress=(512-128).coerceIn(0,max)}
-        fun updateRam(){ramLabel.text="RAM target: ${ram.progress+128} MB (not a hard limit)"}
-        updateRam();opts.addView(ram);ram.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+        space(opts,10)
+        val ramLabel=text("",13,fg,true);opts.addView(ramLabel)
+        val ram=SeekBar(this).apply{max=(maxRam-128).coerceAtLeast(0);progress=(512-128).coerceIn(0,max);progressTintList=android.content.res.ColorStateList.valueOf(fg);thumbTintList=android.content.res.ColorStateList.valueOf(fg)}
+        fun updateRam(){ramLabel.text="RAM target: ${ram.progress+128} MiB"}
+        updateRam();opts.addView(ram);opts.addView(text("Advisory only — no RAM is preallocated.",12,muted))
+        ram.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(s:SeekBar,p:Int,user:Boolean){updateRam()}
             override fun onStartTrackingTouch(s:SeekBar){}
             override fun onStopTrackingTouch(s:SeekBar){}
         })
-        val budget=EditText(this).apply{hint="Storage budget (GB)";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText("2")};opts.addView(budget)
-        opts.addView(TextView(this).apply{text="Alpine 3.22.0 · ${Instances.alpineArch()}\nDownloaded only after confirmation. Custom files: tar, tar.gz, tar.xz. PRoot is not a security sandbox."})
-        val d=AlertDialog.Builder(this).setTitle("Create instance").setView(opts).setNegativeButton("Cancel",null).setNeutralButton("Import file",null).setPositiveButton("Download Alpine",null).create()
+        space(opts,10);opts.addView(text("Storage budget",13,fg,true))
+        val available=(filesDir.usableSpace/1048576).coerceAtLeast(0)
+        val suggested=StorageBudget.suggest(available)
+        val budget=EditText(this).apply{
+            hint="512 MB or 1.5 GB";inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine();setText("$suggested MB");setTextColor(fg);setHintTextColor(muted);background=shape(surface,line,10);setPadding(dp(12),dp(9),dp(12),dp(9))
+        };opts.addView(budget);space(opts,6)
+        val presets=row()
+        listOf("128 MB","512 MB","1 GB","2 GB").forEach{v->presets.addView(button(v){budget.setText(v);budget.error=null}.apply{textSize=12f;setPadding(dp(3),dp(10),dp(3),dp(10))},LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(4)})}
+        opts.addView(presets)
+        opts.addView(text("Available: ${StorageBudget.label(available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())}. This is an extraction ceiling, not reserved disk space. Actual free space is checked during installation.",12,muted))
+        if(uri!=null)opts.addView(text("Trusted matching-architecture rootfs only (tar, tar.gz, tar.xz). PRoot is not an isolation boundary.",12,muted))
+        else opts.addView(text("The rootfs downloads only after confirmation.",12,muted))
+        val scroll=ScrollView(this).apply{addView(opts);isFillViewport=false}
+        val builder=dialog().setTitle(if(uri==null)"Create instance" else "Import Linux").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton(if(uri==null)"Download Alpine" else "Import",null)
+        if(uri==null)builder.setNeutralButton("Choose file",null)
+        val d=builder.create()
+        var installing=false
+        d.setOnDismissListener{pendingSource=null;if(uri!=null&&!installing)releaseImport(uri)}
         d.setOnShowListener {
-            fun validated():Triple<String,Int,Int>?{
-                val n=name.text.toString().trim();val g=budget.text.toString().toIntOrNull()
-                if(n.isEmpty()||n.length>60){name.error="Enter 1–60 characters";return null}
-                if(g==null||g !in 1..256||g.toLong()*1073741824>filesDir.usableSpace){budget.error="Budget must fit free storage";return null}
-                return Triple(n,ram.progress+128,g)
-            }
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                val config=validated()?:return@setOnClickListener
-                d.dismiss()
-                AlertDialog.Builder(this).setTitle("Download official rootfs?").setMessage(Instances.alpineUrl()+"\n\nSHA-256 will be checked before extraction.").setNegativeButton("Cancel",null).setPositiveButton("Install"){_,_->startInstall(config,"Alpine 3.22.0",null)}.show()
+                val n=name.text.toString().trim()
+                if(n.isEmpty()||n.length>60){name.error="Enter 1–60 characters";return@setOnClickListener}
+                val mib=StorageBudget.parse(budget.text.toString())
+                if(mib==null){budget.error="Enter 64 MB – 256 GB (e.g. 512 MB, 1.5 GB)";budget.requestFocus();return@setOnClickListener}
+                if(filesDir.usableSpace<32L*1024*1024){budget.error="Free up at least 32 MB of device storage";return@setOnClickListener}
+                if(selectedFile?.second?.let{it>mib.toLong()*1048576}==true){budget.error="Budget is smaller than the selected archive";return@setOnClickListener}
+                val config=Triple(n,ram.progress+128,mib)
+                val message=if(uri==null) Instances.alpineUrl()+"\n\nThe official checksum will be verified." else "Import ${selectedFile!!.first}? Only continue if you trust the rootfs source. Linux processes share the application's access."
+                dialog().setTitle(if(uri==null)"Download rootfs?" else "Trust this rootfs?").setMessage(message).setNegativeButton("Cancel",null).setPositiveButton("Install"){_,_->
+                    installing=true;d.dismiss();startInstall(config,if(uri==null)"Alpine 3.22.0" else "Custom rootfs",uri)
+                }.show()
             }
-            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{
-                val config=validated()?:return@setOnClickListener
-                pending=config;d.dismiss()
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),44)
-            }
+            if(uri==null)d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{d.dismiss();pickRootfs()}
         };d.show()
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){
         super.onActivityResult(request,result,data)
-        if(request==44&&result==RESULT_OK){
-            val config=pending?:return;val uri=data?.data?:return
-            AlertDialog.Builder(this).setTitle("Trust this rootfs?").setMessage("Only import a root filesystem from a trusted source matching ${Instances.abi()}. Linux processes can access app data; PRoot is not a security boundary.").setNegativeButton("Cancel",null).setPositiveButton("Import"){_,_->startInstall(config,"Custom rootfs",uri)}.show()
-        }
+        if(request!=44||result!=RESULT_OK)return
+        val uri=data?.data
+        if(uri==null){toast("No file selected");return}
+        if(((data?.flags ?: 0) and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
+            runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+        page=1;render();wizard(uri)
     }
     private fun startInstall(config:Triple<String,Int,Int>,distro:String,uri:Uri?){
         Runtime.install(applicationContext,config.first,distro,config.second,config.third,uri);page=1;render()
@@ -291,7 +360,7 @@ class MainActivity:Activity() {
         addButton(body,"Terminal font size"){val sizes=arrayOf("12","14","16","18","20");AlertDialog.Builder(this).setTitle("Font size").setItems(sizes){_,n->prefs.edit().putInt("font_size",sizes[n].toInt()).apply();render()}.show()}
         addButton(body,"Battery settings"){runCatching{startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))}.onFailure{toast("Settings unavailable")}}
         addButton(body,"Stop all sessions"){Runtime.stopAll(this);toast("Stopping Linux processes")}
-        space(body,12);body.addView(text("Dorore Panel 0.1.0-alpha",18,fg,true))
+        space(body,12);body.addView(text("Dorore Panel 0.1.1-alpha",18,fg,true))
         body.addView(text("PRoot does not isolate untrusted workloads. Android may stop background processes. RAM targets do not enforce limits; storage budget applies during installation only. The app uses legacy target SDK for Linux guest executable compatibility.",14,muted))
     }
     private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()

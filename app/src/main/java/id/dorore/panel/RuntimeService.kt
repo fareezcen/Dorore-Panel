@@ -29,7 +29,7 @@ object Runtime {
         executor.execute {
             try { Instances.create(c,name,distro,ram,storage,uri,cancel) { progress=it; notifyChange() } }
             catch(e:Exception) { error=e.message ?: e.javaClass.simpleName; progress="Installation failed" }
-            finally { installing=false; notifyChange(); main.post { idle(c) } }
+            finally { if(uri!=null)runCatching{c.contentResolver.releasePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)};installing=false; notifyChange(); main.post { idle(c) } }
         }
     }
     fun active(i:Instance)=sessions[i.id]?.any { it.pid>0 && it.isRunning }==true
