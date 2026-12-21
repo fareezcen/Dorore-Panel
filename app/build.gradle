@@ -11,8 +11,8 @@ android {
         minSdk 26
         // Android 10 W^X restrictions on app-data executables affect PRoot guests.
         targetSdk 28
-        versionCode 3
-        versionName '0.2.0-alpha'
+        versionCode 4
+        versionName '0.2.1-alpha'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64' }
     }
     splits {
@@ -26,7 +26,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging true
-            keepDebugSymbols += ['**/libproot.so', '**/libloader*.so']
+            keepDebugSymbols += ['**/libproot.so', '**/libloader*.so', '**/libandroid-shmem.so', '**/libtalloc.so']
         }
     }
     compileOptions {

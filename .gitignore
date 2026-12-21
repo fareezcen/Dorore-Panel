@@ -4,3 +4,5 @@ local.properties
 vendor/
 app/src/main/jniLibs/
 *.apk
+runtime-manifest.json
+__pycache__/
