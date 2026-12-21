@@ -67,10 +67,10 @@ class MainActivity:Activity() {
     private fun shape(fill:Int=surface,stroke:Int=line,radius:Int=12)=GradientDrawable().apply{setColor(fill);setCornerRadius(dp(radius).toFloat());setStroke(dp(1),stroke)}
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
     private fun row()=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-    private fun text(value:String,size:Int=15,color:Int=fg,bold:Boolean=false)=TextView(this).apply{text=value;textSize=size;setTextColor(color);if(bold)setTypeface(null,Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
+    private fun text(value:String,size:Int=15,color:Int=fg,bold:Boolean=false)=TextView(this).apply{text=value;textSize=size.toFloat();setTextColor(color);if(bold)setTypeface(null,Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
     private fun space(parent:LinearLayout,h:Int){parent.addView(View(this),LinearLayout.LayoutParams(1,dp(h)))}
     private fun button(value:String,primary:Boolean=false,action:()->Unit)=TextView(this).apply{
-        text=value;textSize=14;setTextColor(if(primary)bg else fg);gravity=Gravity.CENTER;setTypeface(null,Typeface.BOLD)
+        text=value;textSize=14f;setTextColor(if(primary)bg else fg);gravity=Gravity.CENTER;setTypeface(null,Typeface.BOLD)
         background=shape(if(primary)fg else surface,if(primary)fg else line,10);setPadding(dp(12),dp(12),dp(12),dp(12))
         minimumHeight=dp(48);isClickable=true;isFocusable=true;setOnClickListener{action()}
     }
@@ -103,7 +103,7 @@ class MainActivity:Activity() {
         val nav=row().apply{setPadding(dp(4),dp(7),dp(4),dp(7));background=shape(surface,line,0)}
         listOf("Overview","Instances","Terminal","Network","Settings").forEachIndexed { index,label ->
             val tab=TextView(this).apply{
-                text=label;textSize=11;gravity=Gravity.CENTER;minHeight=dp(48);setTextColor(if(index==page)fg else muted)
+                text=label;textSize=11f;gravity=Gravity.CENTER;minHeight=dp(48);setTextColor(if(index==page)fg else muted)
                 if(index==page){setTypeface(null,Typeface.BOLD);background=shape(bg,line,8)}
                 setOnClickListener{page=index;render()}
             }
