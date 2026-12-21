@@ -25,10 +25,11 @@ Android 8.0+ is targeted. ABI packaging is checked by CI; actual device and emul
 
 ## Build locally
 
-Linux build host: JDK 17, Gradle 8.10.2, Android SDK platform 35, NDK 27.2.12479018, Git, Python 3.9+, dpkg-deb and patchelf.
+Linux build host: JDK 17, Gradle 8.10.2, Android SDK platform 35, NDK 27.2.12479018, Git, Python 3.9+, dpkg-deb.
 
 ```sh
 bash scripts/bootstrap.sh
+python3 scripts/test_elf_runtime.py
 gradle :app:testDebugUnitTest :app:assembleDebug
 python3 scripts/check_apks.py
 ```
@@ -140,6 +141,7 @@ This example is intentionally local-only. It does not publish your server on the
 | APK cannot install | Try the matching ABI or universal; check Android restrictions and signing conflicts. Back up data before removing an existing app. |
 | Import does not open | Use **Instances → Import rootfs file**; make sure your Android document picker is enabled. Cancel any ongoing installation or backup first. |
 | Storage budget error | Use a positive budget such as `512 MB` or `2 GB`, or the image's suggested value; make sure free storage and budget are sufficient for the archive and extraction. |
+| PRoot linker error (missing DT_HASH/DT_GNU_HASH) | Use v0.2.1-alpha or newer; older ARM32 APKs contained a malformed ELF mapping. Keep a backup before updating. |
 | Command not found | Install the package for your guest distro first. |
 | Service exits or port is closed | Open **Logs**, check the guest command, working directory and port; use a foreground command and an unused port. |
 | SSH fails | Check that the service is running, the correct public key is installed, the port and IP are correct, and the client can reach the phone. |

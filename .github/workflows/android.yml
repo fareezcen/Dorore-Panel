@@ -2,6 +2,8 @@ name: Android APK
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,21 +22,27 @@ jobs:
       - name: Install native build tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y patchelf
+          sudo apt-get install -y binutils dpkg-dev
           export ANDROID_HOME=/usr/local/lib/android/sdk
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018"
       - name: Prepare terminal and PRoot
         run: bash scripts/bootstrap.sh
+      - name: Native ELF regression tests
+        run: python3 scripts/test_elf_runtime.py
       - name: Test and assemble APKs
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Verify architecture packages
         run: |
           python3 scripts/check_apks.py
+      - name: Stage verified release files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk runtime-manifest.json dist/
       - uses: actions/upload-artifact@v4
         with:
           name: Dorore-Panel-Android
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/
           if-no-files-found: error
 
   release-alpha:
@@ -51,13 +59,13 @@ jobs:
         with:
           name: Dorore-Panel-Android
           path: dist
-      - name: Publish v0.2.0 alpha
+      - name: Publish v0.2.1 alpha
         run: |
-          if gh release view v0.2.0-alpha --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          if gh release view v0.2.1-alpha --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           cd dist
           for abi in armeabi-v7a arm64-v8a x86 x86_64 universal; do
             test -s "app-${abi}-debug.apk"
-            mv "app-${abi}-debug.apk" "Dorore-Panel-v0.2.0-alpha-${abi}.apk"
+            mv "app-${abi}-debug.apk" "Dorore-Panel-v0.2.1-alpha-${abi}.apk"
           done
           sha256sum *.apk > SHA256SUMS.txt
-          gh release create v0.2.0-alpha *.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Dorore Panel v0.2.0 Alpha" --prerelease --notes "Server management alpha: background foreground-service supervised guest commands, public-key Dropbear setup, TCP port probe, boot opt-in, thermal/battery guard, wake lock, more checksum-verified distro options, streaming rootfs backup. Debug-signed APKs; ABI/package checks and unit tests pass. Actual phone/emulator import and runtime are not yet verified. Debug signing certificates can differ between CI runs; do not uninstall an existing instance without first saving your data."
+          gh release create v0.2.1-alpha *.apk SHA256SUMS.txt runtime-manifest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Dorore Panel v0.2.1 Alpha" --prerelease --notes "Native linker hotfix: keep upstream ELF layout intact, normalize only existing versioned dependency strings, disable Gradle stripping for all runtime files, validate mapped ELF segments and hash tables for every ABI, and verify native file SHA-256 after packaging. Debug-signed alpha APKs. Physical device and full guest runtime tests remain pending; preserve your data before changing signing certificates."

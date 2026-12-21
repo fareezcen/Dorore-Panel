@@ -1,6 +1,6 @@
 # Test report / plan
 
-Automated CI invokes Kotlin compilation, path-normalization unit tests and verifies APK architecture contents. Passing builds are not proof of a working Linux guest. No device benchmark or on-device testing has been performed in the development environment.
+Automated CI invokes Kotlin compilation, path-normalization unit tests and verifies APK architecture contents, ELF program headers and mapped hash tables, and byte-for-byte native runtime integrity against the bootstrap manifest. Regression tests mutate ARM32 ELF alignment and remove hash tags to confirm the gate rejects them. Passing builds are not proof of a working Linux guest. No device benchmark or on-device testing has been performed in the development environment.
 
 Manual acceptance for each ABI and Android version:
 - Install split and universal, launch, inspect device stats; check both themes.
